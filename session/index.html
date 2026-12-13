@@ -34,6 +34,12 @@
   <button id="show" disabled>Показати JSON</button>
 </div>
 <div class="row dim" id="hint">«Зберегти файл» відкриває меню «Поділитись» (Зберегти у Файли). Якщо додаток його не дає, візьми «Копіювати (компактно)» і встав у Нотатки або повідомлення собі, на комп’ютері встав у плагін.</div>
+<h1 style="margin-top:18px">Надіслати сесію на пристрій</h1>
+<div class="row dim">Пристрій складає її у свою пам’ять і перевіряє. Спочатку пристрій має бути підключений, і на ньому в пам’яті не має бути сесії, якої ти ще не відправив (або її вже видалено).</div>
+<div class="row"><input type="file" id="sfile"> <button id="tosend" disabled>Надіслати на пристрій</button></div>
+<div class="row"><select id="outp"></select></div>
+<div class="row" id="tx"></div>
+<div class="row bar"><i id="txpr"></i></div>
 <h1 style="margin-top:18px">Збережені сесії</h1>
 <div id="hist" class="dim">Поки порожньо.</div>
 <textarea id="out" hidden></textarea>
@@ -42,6 +48,7 @@
 (function(){
   'use strict';
   var $ = function(i){return document.getElementById(i)};
+  var tx = {data: null, wait: null};
   var access = null, input = null, session = null, json = '';
   var buf = null, head = null, chunks = {}, got = 0, endCrc = null, compact = '', fname = '';
 
@@ -63,6 +70,7 @@
   function frame(f){            // f: the bytes between F0 and F7
     if (f.length < 4 || f[0] !== 0x7D || f[1] !== 0x4F || f[2] !== 0x53) return;
     var kind = String.fromCharCode(f[3]);
+    if (kind === 'r' || kind === 'a' || kind === 'k' || kind === 'x'){ if (tx.wait) tx.wait(kind, kind === 'a' ? f.slice(4) : unpack(f, 4)); return; }
     if (kind === 'H'){
       var h = unpack(f, 4);
       head = h[0] === 1 ? {version: 1, image: h[1] | h[2] << 8, runtime: 0, events: u32(h, 3), total: u32(h, 7)} : {version: h[0], image: h[1] | h[2] << 8, runtime: h[3] | h[4] << 8, events: u32(h, 5), total: u32(h, 9)};
@@ -185,8 +193,8 @@
   $('go').onclick = function(){
     if (!navigator.requestMIDIAccess){ $('st').innerHTML = '<span class="bad">Тут немає Web MIDI. Відкрий у додатку Web MIDI Browser.</span>'; return; }
     navigator.requestMIDIAccess({sysex: true}).then(function(a){
-      access = a; a.onstatechange = function(){ list(); };
-      list(); listen();
+      access = a; a.onstatechange = function(){ list(); listOut(); };
+      list(); listOut(); listen();
       log('SysEx дозволено, входів: ' + a.inputs.size);
     }, function(err){ $('st').innerHTML = '<span class="bad">Доступ до MIDI/SysEx не дано: ' + err + '</span>'; });
   };
@@ -199,6 +207,90 @@
   $('copyc').onclick = function(){ copyText(compact, 'Скопійовано компактно, ' + Math.round(compact.length / 1024) + ' КБ.'); };
   $('save').onclick = function(){ saveFile(fname, compact); };
   renderHist();
+
+  // ---- to the device: the same file back in (h d e frames; the device answers r a k x) ----
+  function pack7(a){
+    var o = [];
+    for (var i = 0; i < a.length; i += 7){
+      var hi = 0, m = Math.min(7, a.length - i), k;
+      for (k = 0; k < m; k++) hi |= (a[i + k] >> 7) << k;
+      o.push(hi);
+      for (k = 0; k < m; k++) o.push(a[i + k] & 0x7F);
+    }
+    return o;
+  }
+  function parseSession(text){
+    text = text.trim();
+    var m = /^OCTASESSION1:(.*)$/s.exec(text);
+    if (!m) return null;
+    try { var bin = atob(m[1].replace(/\s+/g, '')), a = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return a; } catch (e) { return null; }
+  }
+  function txSay(t, bad){ $('tx').innerHTML = bad ? '<span class="bad">' + t + '</span>' : t; }
+  function txFrame(kind, body){
+    var f = [0xF0, 0x7D, 0x4F, 0x53, kind.charCodeAt(0)].concat(body, [0xF7]);
+    tx.out.send(f);
+  }
+  function txExpect(kinds, ms){       // a promise of the next reply of those kinds
+    return new Promise(function(res){
+      var t = setTimeout(function(){ tx.wait = null; res(null); }, ms);
+      tx.wait = function(kind, body){ if (kinds.indexOf(kind) < 0) return false; clearTimeout(t); tx.wait = null; res({kind: kind, body: body}); return true; };
+    });
+  }
+  async function txRun(data){
+    var n = data.length, CH = 56, nch = Math.ceil(n / CH), i, r;
+    if (data[0] !== 0x4F || data[1] !== 0x53 || data[2] !== 0x45 || data[3] !== 0x53) return txSay('Це не файл сесії.', 1);
+    if (data[5] !== 2) return txSay('Це сесія старого формату (версія ' + data[5] + '). Новий пристрій її не приймає.', 1);
+    var img = data[6] | data[7] << 8, rt = data[8] | data[9] << 8, ev = (n - 8192) / 4;
+    if (n < 8192 || ev !== Math.floor(ev)) return txSay('Файл пошкоджено (розмір).', 1);
+    var h = [2, img & 255, img >> 8, rt & 255, rt >> 8, ev & 255, ev >> 8 & 255, ev >> 16 & 255, ev >>> 24, n & 255, n >> 8 & 255, n >> 16 & 255, n >>> 24];
+    $('tosend').disabled = true;
+    txSay('Готую пам’ять пристрою (стирання, кілька секунд)…');
+    txFrame('h', pack7(h));
+    r = await txExpect(['r', 'x'], 25000);
+    if (!r) { $('tosend').disabled = false; return txSay('Пристрій не відповів. Він підключений і на сторінці SESSION?', 1); }
+    if (r.kind === 'x') { $('tosend').disabled = false; return txSay(r.body[0] === 1 ? 'Пристрій зайнятий або в ньому є сесія, яку ще не відправлено: надішли її чи видали (DELETE).' : r.body[0] === 2 ? 'Пристрій не приймає цей формат (оновись прошивку).' : 'Пристрій відмовив, код ' + r.body[0] + '.', 1); }
+    var next = 0, tries = 0;
+    while (next < nch){
+      var upto = Math.min(nch, (next | 7) + 1);
+      for (i = next; i < upto; i++){
+        var piece = Array.prototype.slice.call(data.subarray(i * CH, Math.min(n, (i + 1) * CH)));
+        txFrame('d', [i & 127, i >> 7 & 127].concat(pack7(piece)));
+      }
+      r = await txExpect(['a', 'x'], 3000);
+      if (!r){ if (++tries > 6){ $('tosend').disabled = false; return txSay('Пристрій перестав відповідати. Спробуй ще раз.', 1); } continue; }
+      if (r.kind === 'x'){ $('tosend').disabled = false; return txSay('Пристрій перервав приймання, код ' + r.body[0] + ' (5: не збіглась контрольна сума).', 1); }
+      tries = 0;
+      next = r.body[0] | r.body[1] << 7;
+      $('txpr').style.width = Math.round(100 * Math.min(next, nch) / nch) + '%';
+      txSay('Передано ' + Math.round(100 * Math.min(next, nch) / nch) + '%');
+    }
+    var c = crc32(data);
+    txFrame('e', pack7([c & 255, c >> 8 & 255, c >> 16 & 255, c >>> 24]));
+    r = await txExpect(['k', 'x'], 15000);
+    $('tosend').disabled = false;
+    if (r && r.kind === 'k') txSay('Готово: сесія на пристрої, контрольна сума збіглась.');
+    else txSay('Не вийшло: ' + (r ? 'код ' + r.body[0] : 'немає відповіді') + '. Пристрій очистить пам’ять сам, спробуй ще раз.', 1);
+  }
+  function listOut(){
+    var sel = $('outp'); sel.innerHTML = '';
+    access.outputs.forEach(function(p){ var o = document.createElement('option'); o.value = p.id; o.textContent = p.name || p.id; sel.appendChild(o); });
+    var pick = null;
+    access.outputs.forEach(function(p){ if (/octa|fm-?1|bluetooth/i.test(p.name || '') && !pick) pick = p.id; });
+    if (pick) sel.value = pick;
+  }
+  $('sfile').onchange = function(){
+    var f = this.files[0]; if (!f) return;
+    var rd = new FileReader();
+    rd.onload = function(){ tx.data = parseSession(String(rd.result)); $('tosend').disabled = !tx.data || !access; txSay(tx.data ? 'Файл прочитано: ' + Math.round(tx.data.length / 1024) + ' КБ.' + (access ? '' : ' Спочатку натисни «Підключитись».') : 'Не схоже на файл сесії (має починатись з OCTASESSION1:).', !tx.data); };
+    rd.readAsText(f);
+  };
+  $('tosend').onclick = function(){
+    tx.out = access && access.outputs.get($('outp').value);
+    if (!tx.data) return txSay('Спочатку вибери файл.', 1);
+    if (!tx.out) return txSay('Немає виходу MIDI. Підключи пристрій.', 1);
+    txRun(tx.data);
+  };
+  window.__tx = tx; window.__txRun = txRun; window.__parse = parseSession;
   $('show').onclick = function(){ var t = $('out'); t.hidden = false; t.value = json; };
   window.__feed = function(bytes){ onmsg({data: bytes}); };      // for the test: bytes as a MIDI input gives them
 })();
