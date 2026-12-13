@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Рекордер MIDI-сесій</title>
+<style>
+:root{--bg:#f4f3f0;--card:#fff;--ink:#1b1c20;--mute:#6a6d76;--line:#dcdad4;--acc:#5b3fd1;--accink:#fff;--ok:#1f7a45;--bad:#b3261e;--wait:#8a6d00;--mono:ui-monospace,Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",sans-serif}
+@media (prefers-color-scheme:dark){:root{--bg:#15161a;--card:#1e2026;--ink:#ecebe8;--mute:#9a9da7;--line:#34363e;--acc:#9a86ff;--accink:#15161a;--ok:#5fd08a;--bad:#ff8a80;--wait:#e6c34d}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 var(--sans);padding:16px;max-width:640px;margin-inline:auto}
+h1{font-size:1.5rem;margin:4px 0}
+h2{font-size:1rem;margin:0 0 10px}
+p{margin:0 0 12px;color:var(--mute)}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:0 0 14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button,select,textarea{font:inherit;color:var(--ink)}
+button,select{min-height:44px;padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card)}
+button.main{background:var(--acc);color:var(--accink);border-color:var(--acc);font-weight:600}
+button.rec{border-color:var(--bad);color:var(--bad);font-weight:600}
+button.rec.on{background:var(--bad);color:#fff}
+button:disabled{opacity:.45}
+button:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.pill{font:600 .8rem var(--mono);padding:2px 8px;border-radius:99px;border:1px solid currentColor;white-space:nowrap}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.wait{color:var(--wait)}
+#log{font:.8rem/1.5 var(--mono);height:170px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;white-space:pre-wrap;word-break:break-all}
+.in{color:var(--ok)}.out{color:var(--acc)}.sys{color:var(--mute)}
+label{display:block;font-size:.85rem;color:var(--mute);margin:0 0 4px}
+.sel{flex:1;min-width:150px}.sel select{width:100%}
+table{width:100%;border-collapse:collapse;font:.85rem var(--mono)}
+th,td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--line)}
+th{color:var(--mute);font-weight:600}
+textarea{width:100%;min-height:120px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;font:.8rem/1.4 var(--mono)}
+.pads{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.pads button{min-height:54px;font-weight:600}
+#msg{margin-top:8px;font-size:.9rem;min-height:1.3em}
+#clock{font:600 1.4rem var(--mono)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<h1>Рекордер MIDI-сесій</h1>
+<p>Записує все, що приходить від приладу (і те, що ви граєте тут), зберігає як сесію і програє її назад.</p>
+
+<section>
+<h2>1. З'єднання</h2>
+<div class="row"><button class="main" id="b-req" type="button">Підключити MIDI</button><span class="pill wait" id="st">не підключено</span></div>
+<div class="row" style="margin-top:10px">
+<div class="sel"><label for="insel">Вхід (звідки писати)</label><select id="insel"><option value="">усі входи</option></select></div>
+<div class="sel"><label for="outsel">Вихід (куди грати)</label><select id="outsel"><option value="">усі виходи</option></select></div>
+</div>
+</section>
+
+<section>
+<h2>2. Запис</h2>
+<div class="row"><button class="rec" id="b-rec" type="button">● Запис</button><button id="b-play" type="button">▶ Грати</button><button id="b-stop" type="button">■ Стоп</button><span id="clock">0.0 с</span></div>
+<div id="msg" aria-live="polite"></div>
+<div class="pads" style="margin-top:10px" id="pads" aria-label="Тестові клавіші"></div>
+<p style="margin:8px 0 0;font-size:.82rem">Клавіші шлють ноти на вибраний вихід (без приладу вони йдуть у «Session 1»). Вони ж пишуться, коли запис увімкнено.</p>
+</section>
+
+<section>
+<h2>3. Що записано</h2>
+<table><thead><tr><th>Канал</th><th>Ноти</th><th>CC</th><th>Інше</th></tr></thead><tbody id="tb"></tbody></table>
+<div id="log" role="log" style="margin-top:10px"></div>
+</section>
+
+<section>
+<h2>4. Сесія як текст</h2>
+<div class="row"><button id="b-copy" type="button">Копіювати JSON</button><button id="b-show" type="button">Показати JSON</button><button id="b-load" type="button">Завантажити з поля</button><button id="b-clear" type="button">Очистити</button></div>
+<label for="ta" style="margin-top:10px">Поле JSON (сюди можна вставити раніше збережену сесію)</label>
+<textarea id="ta" spellcheck="false"></textarea>
+</section>
+
+<script>
+(function(){
+'use strict';
+var $=function(i){return document.getElementById(i)};
+var access=null, rec=false, rt0=0, events=[], playing=null, timer=null, tick=null;
+
+/* ---- the format (version 1) ----
+ * {format:'octacat-session', version:1, created, duration_ms,
+ *  events:[{t, ch, type, d1, d2}]}   t in ms from the start; ch 1..16; type: note_on, note_off, cc, program, bend, pressure, other */
+function decode(b){
+ var s=b[0]&0xF0,ch=(b[0]&15)+1,d1=b[1]|0,d2=b[2]|0;
+ if(b[0]>=0xF0)return {ch:0,type:'system',d1:b[0],d2:0,raw:b};
+ if(s===0x90&&d2)return {ch:ch,type:'note_on',d1:d1,d2:d2};
+ if(s===0x80||s===0x90)return {ch:ch,type:'note_off',d1:d1,d2:d2};
+ if(s===0xB0)return {ch:ch,type:'cc',d1:d1,d2:d2};
+ if(s===0xC0)return {ch:ch,type:'program',d1:d1,d2:0};
+ if(s===0xE0)return {ch:ch,type:'bend',d1:d1,d2:d2};
+ if(s===0xD0||s===0xA0)return {ch:ch,type:'pressure',d1:d1,d2:d2};
+ return {ch:ch,type:'other',d1:d1,d2:d2};
+}
+function encode(e){
+ var c=(e.ch-1)&15;
+ switch(e.type){
+ case 'note_on':return [0x90|c,e.d1,e.d2];
+ case 'note_off':return [0x80|c,e.d1,e.d2];
+ case 'cc':return [0xB0|c,e.d1,e.d2];
+ case 'program':return [0xC0|c,e.d1];
+ case 'bend':return [0xE0|c,e.d1,e.d2];
+ case 'pressure':return [0xD0|c,e.d1,e.d2];
+ }
+ return null;
+}
+function build(){
+ var last=events.length?events[events.length-1].t:0;
+ return JSON.stringify({format:'octacat-session',version:1,created:new Date().toISOString(),duration_ms:last,events:events});
+}
+function parse(txt){
+ var o=JSON.parse(txt);
+ if(!o||o.format!=='octacat-session'||!Array.isArray(o.events))throw new Error('це не сесія Octacat');
+ return o.events.filter(function(e){return e&&typeof e.t==='number'&&encode(e)}).sort(function(a,b){return a.t-b.t});
+}
+function msg(t,cls){var m=$('msg');m.textContent=t;m.className=cls||''}
+function log(kind,t){var d=document.createElement('div');d.className=kind;d.textContent=t;var l=$('log');l.appendChild(d);while(l.childNodes.length>200)l.removeChild(l.firstChild);l.scrollTop=l.scrollHeight}
+function table(){
+ var by={},tb=$('tb');tb.innerHTML='';
+ events.forEach(function(e){var k=by[e.ch]||(by[e.ch]={n:0,c:0,o:0});if(e.type==='note_on')k.n++;else if(e.type==='cc')k.c++;else if(e.type!=='note_off')k.o++});
+ Object.keys(by).sort(function(a,b){return a-b}).forEach(function(ch){var r=document.createElement('tr');[ch,by[ch].n,by[ch].c,by[ch].o].forEach(function(v){var td=document.createElement('td');td.textContent=v;r.appendChild(td)});tb.appendChild(r)});
+ if(!events.length){var r=document.createElement('tr'),td=document.createElement('td');td.colSpan=4;td.textContent='порожньо';r.appendChild(td);tb.appendChild(r)}
+ try{localStorage.setItem('octacat-last',build())}catch(e){}
+}
+function add(b,src){
+ var e=decode(b);if(e.type==='system')return;
+ var line=e.type+' ch'+e.ch+' '+e.d1+(e.type==='program'?'':' '+e.d2);
+ log(src==='in'?'in':'out',(src==='in'?'← ':'→ ')+line);
+ if(rec){e.t=Math.round(performance.now()-rt0);events.push({t:e.t,ch:e.ch,type:e.type,d1:e.d1,d2:e.d2});table()}
+}
+
+/* ---- ports ---- */
+function selected(list,id){var r=[];list.forEach(function(p){if(!id||p.id===id)r.push(p)});return r}
+function ports(){
+ var ins=[],outs=[];access.inputs.forEach(function(p){ins.push(p)});access.outputs.forEach(function(p){outs.push(p)});
+ [['insel',ins,'усі входи'],['outsel',outs,'усі виходи']].forEach(function(x){
+  var s=$(x[0]),cur=s.value;s.innerHTML='';var o=document.createElement('option');o.value='';o.textContent=x[2];s.appendChild(o);
+  x[1].forEach(function(p){var e=document.createElement('option');e.value=p.id;e.textContent=p.name||p.id;s.appendChild(e)});s.value=cur});
+ ins.forEach(function(p){p.onmidimessage=function(ev){var b=ev.data;if(b[0]>=0xF8)return;var id=$('insel').value;if(id&&p.id!==id)return;add(b,'in')}});
+ var st=$('st');st.className='pill ok';st.textContent=ins.length+' вх / '+outs.length+' вих';
+}
+$('b-req').addEventListener('click',function(){
+ if(typeof navigator.requestMIDIAccess!=='function'){msg('У цьому браузері немає Web MIDI.','bad');return}
+ navigator.requestMIDIAccess({sysex:false}).then(function(a){access=a;a.onstatechange=ports;ports();msg('MIDI підключено.','ok')},function(e){msg('Відмова: '+(e&&e.message||e),'bad')});
+});
+function send(b,when){
+ if(!access)return 0;var n=0;
+ selected(access.outputs,$('outsel').value).forEach(function(p){try{if(when)p.send(b,when);else p.send(b);n++}catch(e){}});
+ return n;
+}
+
+/* ---- pads ---- */
+var NOTES=[48,52,55,60,64,67,72,76];
+NOTES.forEach(function(n){
+ var b=document.createElement('button');b.type='button';b.textContent=String(n);
+ var on=function(ev){ev.preventDefault();var m=[0x90,n,100];send(m);add(m,'out')};
+ var off=function(ev){ev.preventDefault();var m=[0x80,n,0];send(m);add(m,'out')};
+ b.addEventListener('pointerdown',on);b.addEventListener('pointerup',off);b.addEventListener('pointerleave',function(ev){if(ev.buttons)off(ev)});
+ $('pads').appendChild(b);
+});
+
+/* ---- record / play ---- */
+function clock(){var t=rec?performance.now()-rt0:(playing?performance.now()-playing:0);$('clock').textContent=(t/1000).toFixed(1)+' с'}
+function stopAll(){
+ if(timer){clearTimeout(timer);timer=null}
+ var was=playing!==null;playing=null;
+ if(access&&was)for(var c=0;c<16;c++)send([0xB0|c,123,0]);
+ $('b-play').disabled=false;
+}
+$('b-rec').addEventListener('click',function(){
+ var b=$('b-rec');
+ if(rec){rec=false;b.classList.remove('on');b.textContent='● Запис';clearInterval(tick);msg('Записано подій: '+events.length+'.','ok');table();return}
+ stopAll();events=[];rec=true;rt0=performance.now();b.classList.add('on');b.textContent='■ Зупинити запис';
+ msg('Іде запис. Грайте на приладі або на клавішах.','wait');tick=setInterval(clock,100);table();
+});
+$('b-play').addEventListener('click',function(){
+ if(rec||!events.length){msg('Нічого грати: спершу запишіть або завантажте сесію.','bad');return}
+ if(!access){msg('Спершу підключіть MIDI.','bad');return}
+ stopAll();playing=performance.now();$('b-play').disabled=true;tick=setInterval(clock,100);
+ var i=0,base=playing;
+ (function next(){
+  if(playing===null)return;
+  var now=performance.now()-base;
+  while(i<events.length&&events[i].t<=now+3){var b=encode(events[i]);if(b){send(b);log('out','▶ '+events[i].type+' ch'+events[i].ch+' '+events[i].d1)}i++}
+  if(i>=events.length){stopAll();clearInterval(tick);msg('Відтворено до кінця.','ok');return}
+  timer=setTimeout(next,Math.max(1,Math.min(15,events[i].t-now)));
+ })();
+});
+$('b-stop').addEventListener('click',function(){if(rec)$('b-rec').click();stopAll();clearInterval(tick);msg('Зупинено.')});
+
+/* ---- text ---- */
+$('b-copy').addEventListener('click',function(){
+ var t=build();$('ta').value=t;
+ try{navigator.clipboard.writeText(t).then(function(){msg('Скопійовано '+t.length+' символів. Вставте в Нотатки.','ok')},function(){msg('Буфер заблоковано: текст у полі нижче, виділіть і скопіюйте вручну.','bad')})}
+ catch(e){msg('Буфера немає: текст у полі нижче.','bad')}
+});
+$('b-show').addEventListener('click',function(){$('ta').value=build();msg('JSON у полі нижче.')});
+$('b-load').addEventListener('click',function(){
+ try{events=parse($('ta').value);table();msg('Завантажено подій: '+events.length+'.','ok')}catch(e){msg('Не вдалось прочитати: '+e.message,'bad')}
+});
+$('b-clear').addEventListener('click',function(){stopAll();events=[];$('ta').value='';$('log').innerHTML='';table();msg('Очищено.')});
+
+try{var s=localStorage.getItem('octacat-last');if(s){events=parse(s);msg('Відновлено останню сесію: '+events.length+' подій.')}}catch(e){}
+table();
+})();
+</script>
+</body>
+</html>
