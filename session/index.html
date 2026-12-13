@@ -26,9 +26,16 @@
 <div class="row bar"><i id="pr"></i></div>
 <div class="row" id="sum"></div>
 <div class="row">
+  <button id="save" disabled>Зберегти файл</button>
+  <button id="copyc" disabled>Копіювати (компактно)</button>
+</div>
+<div class="row">
   <button id="copy" disabled>Копіювати JSON</button>
   <button id="show" disabled>Показати JSON</button>
 </div>
+<div class="row dim" id="hint">«Зберегти файл» відкриває меню «Поділитись» (Зберегти у Файли). Якщо додаток його не дає, візьми «Копіювати (компактно)» і встав у Нотатки або повідомлення собі, на комп’ютері встав у плагін.</div>
+<h1 style="margin-top:18px">Збережені сесії</h1>
+<div id="hist" class="dim">Поки порожньо.</div>
 <textarea id="out" hidden></textarea>
 <pre id="log" class="dim"></pre>
 <script>
@@ -36,7 +43,7 @@
   'use strict';
   var $ = function(i){return document.getElementById(i)};
   var access = null, input = null, session = null, json = '';
-  var buf = null, head = null, chunks = {}, got = 0, endCrc = null;
+  var buf = null, head = null, chunks = {}, got = 0, endCrc = null, compact = '', fname = '';
 
   function log(s){ $('log').textContent = s + '\n' + $('log').textContent.slice(0, 1500); }
 
@@ -60,7 +67,7 @@
       var h = unpack(f, 4);
       head = {version: h[0], image: h[1] | h[2] << 8, events: u32(h, 3), total: u32(h, 7)};
       chunks = {}; got = 0; endCrc = null; json = '';
-      $('copy').disabled = $('show').disabled = true;
+      $('copy').disabled = $('show').disabled = $('save').disabled = $('copyc').disabled = true;
       $('st').textContent = 'Приймаю сесію: ' + head.events + ' подій…';
       $('sum').textContent = '';
     } else if (kind === 'D' && head){
@@ -90,12 +97,61 @@
     }
     session = {format: 'octacat-session', version: 2, image_size: n, duration_ms: t, snapshot: hex, events: ev};
     json = JSON.stringify(session);
+    compact = 'OCTASESSION1:' + b64(data);
+    fname = 'octacat-session-' + stamp() + '.octasession';
+    remember(fname, compact, ev.length, t);
     $('pr').style.width = '100%';
     $('st').innerHTML = '<span class="ok">Сесію отримано, контрольна сума збіглась.</span>';
     var m = Math.floor(t / 60000), s = Math.round((t % 60000) / 1000);
     $('sum').textContent = ev.length + ' подій (' + notes + ' нот, ' + (ev.length - notes) + ' змін параметрів), тривалість ' + m + ' хв ' + s + ' с, знімок ' + n + ' байт. JSON: ' + Math.round(json.length / 1024) + ' КБ.';
-    $('copy').disabled = $('show').disabled = false;
-    window.__session = session;
+    $('copy').disabled = $('show').disabled = $('save').disabled = $('copyc').disabled = false;
+    window.__session = session; window.__compact = compact;
+  }
+
+  // ---- compact text, file, history ----
+  function b64(a){ var s = '', i; for (i = 0; i < a.length; i += 3000) s += String.fromCharCode.apply(null, a.slice(i, i + 3000)); return btoa(s); }
+  function stamp(){ var d = new Date(), z = function(n){return (n < 10 ? '0' : '') + n}; return d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + '-' + z(d.getHours()) + z(d.getMinutes()); }
+  function copyText(text, ok){
+    function fallback(){ var t = $('out'); t.hidden = false; t.value = text; t.focus(); t.select(); try { document.execCommand('copy'); log(ok + ' (запасний шлях)'); } catch (e) { log('Не вдалось скопіювати: виділи текст нижче й скопіюй.'); } }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function(){ log(ok); }, fallback);
+    else fallback();
+  }
+  function saveFile(name, text){
+    var blob = new Blob([text], {type: 'text/plain'});
+    try {
+      var file = new File([blob], name, {type: 'text/plain'});
+      if (navigator.canShare && navigator.canShare({files: [file]})){
+        navigator.share({files: [file], title: name}).then(function(){ log('Передано в меню «Поділитись».'); }, function(e){ log('Меню «Поділитись» скасовано або не вийшло: ' + e); });
+        return;
+      }
+    } catch (e) {}
+    try {
+      var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      log('Файл віддано додатку на збереження (якщо він це вміє). Не з’явився: бери «Копіювати (компактно)».');
+    } catch (e) { log('Файл зберегти не вдалось: бери «Копіювати (компактно)».'); }
+  }
+  function histGet(){ try { return JSON.parse(localStorage.getItem('octa-sessions') || '[]'); } catch (e) { return []; } }
+  function remember(name, text, nev, t){
+    var h = histGet();
+    h.unshift({name: name, text: text, ev: nev, ms: t});
+    h = h.slice(0, 6);
+    for (;;) { try { localStorage.setItem('octa-sessions', JSON.stringify(h)); break; } catch (e) { if (h.length <= 1) break; h.pop(); } }
+    renderHist();
+  }
+  function renderHist(){
+    var h = histGet(), el = $('hist');
+    if (!h.length){ el.textContent = 'Поки порожньо.'; return; }
+    el.innerHTML = '';
+    h.forEach(function(x, i){
+      var row = document.createElement('div'); row.className = 'row';
+      var m = Math.floor(x.ms / 60000), s = Math.round((x.ms % 60000) / 1000);
+      row.appendChild(document.createTextNode(x.name + ' — ' + x.ev + ' подій, ' + m + ':' + (s < 10 ? '0' : '') + s + ' '));
+      var b1 = document.createElement('button'); b1.textContent = 'Копіювати'; b1.onclick = function(){ copyText(x.text, 'Скопійовано ' + Math.round(x.text.length / 1024) + ' КБ.'); };
+      var b2 = document.createElement('button'); b2.textContent = 'Файл'; b2.onclick = function(){ saveFile(x.name, x.text); };
+      var b3 = document.createElement('button'); b3.textContent = 'Видалити'; b3.onclick = function(){ var hh = histGet(); hh.splice(i, 1); localStorage.setItem('octa-sessions', JSON.stringify(hh)); renderHist(); };
+      row.appendChild(b1); row.appendChild(b2); row.appendChild(b3); el.appendChild(row);
+    });
   }
   function fail(why){ $('st').innerHTML = '<span class="bad">Помилка: ' + why + '</span>'; }
 
@@ -140,6 +196,9 @@
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(json).then(function(){ log('Скопійовано ' + Math.round(json.length / 1024) + ' КБ.'); }, fallback);
     else fallback();
   };
+  $('copyc').onclick = function(){ copyText(compact, 'Скопійовано компактно, ' + Math.round(compact.length / 1024) + ' КБ.'); };
+  $('save').onclick = function(){ saveFile(fname, compact); };
+  renderHist();
   $('show').onclick = function(){ var t = $('out'); t.hidden = false; t.value = json; };
   window.__feed = function(bytes){ onmsg({data: bytes}); };      // for the test: bytes as a MIDI input gives them
 })();
