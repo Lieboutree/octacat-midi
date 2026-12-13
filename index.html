@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Тест Web MIDI</title>
+<style>
+:root{--bg:#f4f3f0;--card:#fff;--ink:#1b1c20;--mute:#6a6d76;--line:#dcdad4;--acc:#5b3fd1;--accink:#fff;--ok:#1f7a45;--bad:#b3261e;--wait:#8a6d00;--mono:ui-monospace,Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#15161a;--card:#1e2026;--ink:#ecebe8;--mute:#9a9da7;--line:#34363e;--acc:#9a86ff;--accink:#15161a;--ok:#5fd08a;--bad:#ff8a80;--wait:#e6c34d}}
+:root[data-theme="dark"]{--bg:#15161a;--card:#1e2026;--ink:#ecebe8;--mute:#9a9da7;--line:#34363e;--acc:#9a86ff;--accink:#15161a;--ok:#5fd08a;--bad:#ff8a80;--wait:#e6c34d}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 var(--sans);padding:16px;max-width:640px;margin-inline:auto}
+h1{font-size:1.5rem;margin:4px 0 4px;text-wrap:balance}
+h2{font-size:1rem;margin:0 0 10px}
+p{margin:0 0 12px;color:var(--mute)}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:0 0 14px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+button,select{font:inherit;min-height:44px;padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+button.main{background:var(--acc);color:var(--accink);border-color:var(--acc);font-weight:600}
+button:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+ul.st{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+ul.st li{display:flex;justify-content:space-between;gap:10px;align-items:baseline;border-bottom:1px solid var(--line);padding-bottom:6px}
+ul.st li:last-child{border-bottom:0;padding-bottom:0}
+.pill{font:600 .8rem var(--mono);padding:2px 8px;border-radius:99px;border:1px solid currentColor;white-space:nowrap}
+.pill.ok{color:var(--ok)}.pill.bad{color:var(--bad)}.pill.wait{color:var(--wait)}
+#log{font:.8rem/1.5 var(--mono);height:220px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;white-space:pre-wrap;word-break:break-all}
+.in{color:var(--ok)}.out{color:var(--acc)}.loc{color:var(--wait)}.sys{color:var(--mute)}
+label{display:block;font-size:.85rem;color:var(--mute);margin:0 0 4px}
+.sel{flex:1;min-width:200px}
+.sel select{width:100%}
+#res{margin-top:10px;font-size:.9rem}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<h1>Тест Web MIDI</h1>
+<p>Перевіряємо, що цей браузер уміє: бачити MIDI-порти, надсилати ноту, ловити вхідні повідомлення і зберегти записану «сесію». Прилад підключати не потрібно.</p>
+
+<section>
+<h2>1. Що доступно</h2>
+<ul class="st">
+<li><span>Web MIDI у цьому браузері</span><span class="pill wait" id="s-api">перевіряю</span></li>
+<li><span>Доступ до MIDI дозволено</span><span class="pill wait" id="s-acc">ще ні</span></li>
+<li><span>Вихідних портів</span><span class="pill wait" id="s-out">—</span></li>
+<li><span>Вхідних портів</span><span class="pill wait" id="s-inp">—</span></li>
+<li><span>Копіювання в буфер</span><span class="pill wait" id="s-clip">не пробували</span></li>
+<li><span>Збереження файлу</span><span class="pill wait" id="s-save">перевіряю</span></li>
+</ul>
+<div class="row" style="margin-top:12px"><button class="main" id="b-req" type="button">Запросити доступ до MIDI</button></div>
+</section>
+
+<section>
+<h2>2. Тестова нота</h2>
+<div class="row">
+<div class="sel"><label for="outsel">Вихід</label><select id="outsel"><option value="">усі виходи</option></select></div>
+</div>
+<div class="row" style="margin-top:10px">
+<button id="b-on" type="button">Note On 60</button>
+<button id="b-off" type="button">Note Off 60</button>
+<button id="b-loc" type="button">Локальна подія (без MIDI)</button>
+</div>
+<p style="margin:10px 0 0;font-size:.85rem">«Локальна подія» додає в сесію вигадану ноту, щоб перевірити запис і збереження без жодного порту.</p>
+</section>
+
+<section>
+<h2>3. Монітор і сесія</h2>
+<div id="log" role="log" aria-live="polite"></div>
+<div class="row" style="margin-top:10px">
+<button id="b-copy" type="button">Копіювати сесію (JSON)</button>
+<button id="b-save" type="button">Зберегти файл</button>
+<button id="b-clear" type="button">Очистити</button>
+</div>
+<div id="res" aria-live="polite"></div>
+<div id="cnt" style="margin-top:6px;font:.85rem var(--mono);color:var(--mute)">подій у сесії: 0</div>
+</section>
+
+<script>
+(function(){
+var access=null, events=[], t0=performance.now();
+var $=function(i){return document.getElementById(i)};
+function pill(id,cls,txt){var e=$(id);e.className='pill '+cls;e.textContent=txt}
+function log(kind,txt){var d=document.createElement('div');d.className=kind;d.textContent=txt;var l=$('log');l.appendChild(d);l.scrollTop=l.scrollHeight}
+function hex(b){var s=[];for(var i=0;i<b.length;i++)s.push(('0'+b[i].toString(16)).slice(-2));return s.join(' ')}
+function rec(kind,bytes){events.push({t:Math.round(performance.now()-t0),src:kind,data:Array.prototype.slice.call(bytes)});$('cnt').textContent='подій у сесії: '+events.length}
+function describe(b){var s=b[0]&0xF0,c=(b[0]&15)+1;if(s===0x90&&b[2])return 'note on '+b[1]+' vel '+b[2]+' ch '+c;if(s===0x80||(s===0x90&&!b[2]))return 'note off '+b[1]+' ch '+c;if(s===0xB0)return 'CC '+b[1]+'='+b[2]+' ch '+c;if(s===0xC0)return 'program '+b[1]+' ch '+c;if(s===0xE0)return 'pitch bend ch '+c;return ''}
+function line(kind,label,bytes){log(kind,'+'+Math.round(performance.now()-t0)+' мс  '+label+'  '+hex(bytes)+'  '+describe(bytes))}
+
+// 1. API
+if(typeof navigator.requestMIDIAccess==='function'){pill('s-api','ok','є')}
+else{pill('s-api','bad','немає');log('sys','navigator.requestMIDIAccess відсутній у цьому браузері.');$('b-req').disabled=true}
+log('sys','Контекст: '+(window.isSecureContext?'захищений':'не захищений')+(window!==window.top?', у вбудованому кадрі':', окрема сторінка'));
+
+function ports(){
+ if(!access)return;
+ var o=[],i=[];access.outputs.forEach(function(p){o.push(p)});access.inputs.forEach(function(p){i.push(p)});
+ pill('s-out',o.length?'ok':'bad',String(o.length));pill('s-inp',i.length?'ok':'bad',String(i.length));
+ var sel=$('outsel'),cur=sel.value;sel.innerHTML='';var a=document.createElement('option');a.value='';a.textContent='усі виходи';sel.appendChild(a);
+ o.forEach(function(p){var e=document.createElement('option');e.value=p.id;e.textContent=p.name||p.id;sel.appendChild(e)});sel.value=cur;
+ i.forEach(function(p){p.onmidimessage=function(ev){var d=ev.data;if(d[0]===0xFE||d[0]===0xF8)return;line('in','вхід «'+(p.name||p.id)+'»',d);rec('in:'+(p.name||p.id),d)}});
+ log('sys','Виходи: '+(o.map(function(p){return p.name}).join(', ')||'—')+' | Входи: '+(i.map(function(p){return p.name}).join(', ')||'—'));
+}
+$('b-req').addEventListener('click',function(){
+ pill('s-acc','wait','чекаю…');
+ navigator.requestMIDIAccess({sysex:false}).then(function(a){access=a;pill('s-acc','ok','так');a.onstatechange=function(e){log('sys','порт «'+(e.port.name||e.port.id)+'»: '+e.port.state+' / '+e.port.connection);ports()};ports()})
+ .catch(function(e){pill('s-acc','bad','відмова');log('sys','Помилка доступу: '+(e&&e.name?e.name+' ':'')+(e&&e.message||e))});
+});
+function send(bytes){
+ if(!access){log('sys','Спершу запросіть доступ до MIDI (розділ 1).');return}
+ var id=$('outsel').value,n=0;
+ access.outputs.forEach(function(p){if(!id||p.id===id){try{p.send(bytes);n++}catch(e){log('sys','помилка відправки: '+e.message)}}});
+ line('out','вихід ('+n+')',bytes);rec('out',bytes);
+ if(!n)log('sys','Жодного виходу немає: нота нікуди не пішла.');
+}
+$('b-on').addEventListener('click',function(){send([0x90,60,100])});
+$('b-off').addEventListener('click',function(){send([0x80,60,0])});
+$('b-loc').addEventListener('click',function(){var b=[0x90,64+(events.length%5),90];line('loc','локально',b);rec('local',b)});
+$('b-clear').addEventListener('click',function(){events=[];t0=performance.now();$('log').innerHTML='';$('cnt').textContent='подій у сесії: 0';$('res').textContent=''});
+
+function session(){return JSON.stringify({format:'octacat-session-test',version:0,created:new Date().toISOString(),events:events},null,1)}
+$('b-copy').addEventListener('click',function(){
+ var txt=session();
+ try{navigator.clipboard.writeText(txt).then(function(){pill('s-clip','ok','працює');$('res').textContent='Скопійовано '+txt.length+' символів. Вставте в Нотатки, щоб перевірити.'},function(e){pill('s-clip','bad','заблоковано');$('res').textContent='Буфер заблоковано: '+(e&&e.message||e)})}
+ catch(e){pill('s-clip','bad','немає');$('res').textContent='Буфера немає: '+e.message}
+});
+var dl=null;
+function initDl(){
+ try{if(window.claude&&claude.use){claude.use('downloads').then(function(d){dl=d;pill('s-save',d?'ok':'bad',d?'є':'немає')},function(){pill('s-save','bad','немає')})}else pill('s-save','bad','немає')}
+ catch(e){pill('s-save','bad','немає')}
+}
+initDl();
+$('b-save').addEventListener('click',function(){
+ if(!dl){$('res').textContent='Збереження файлу тут недоступне. Користуйтесь копіюванням.';return}
+ dl.save({filename:'octacat-session-test.json',data:session()}).then(function(){$('res').textContent='Файл збережено (або запропоновано зберегти).'},function(e){$('res').textContent='Збереження відхилено: '+(e&&e.message||e)});
+});
+})();
+</script>
+</body>
+</html>
