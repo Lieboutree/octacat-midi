@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Octacat: сесія з пристрою</title>
+<style>
+  body{font:16px/1.4 system-ui,sans-serif;margin:0;padding:16px;background:#0e0a14;color:#e8e2f0}
+  h1{font-size:20px;margin:0 0 12px}
+  button,select,textarea{font:inherit;color:inherit;background:#241a33;border:1px solid #4a3a66;border-radius:8px;padding:10px 14px}
+  button{margin:4px 6px 4px 0}
+  button:active{background:#3a2a55}
+  .row{margin:10px 0}
+  .bar{height:14px;background:#241a33;border-radius:7px;overflow:hidden}
+  .bar i{display:block;height:100%;width:0;background:#9b6bff}
+  textarea{width:100%;height:140px;box-sizing:border-box;font:12px monospace}
+  .ok{color:#7be3a0}.bad{color:#ff8a8a}.dim{color:#a99bc2}
+  pre{white-space:pre-wrap;word-break:break-all;margin:6px 0}
+</style>
+</head>
+<body>
+<h1>Octacat: сесія з пристрою</h1>
+<div class="row dim">1) Увімкни на пристрої Bluetooth (або USB). 2) У додатку дозволь SysEx (Enable SysEx). 3) Натисни «Підключитись». 4) На пристрої: SELECT до сторінки SESSION, потім SEND (K3).</div>
+<div class="row"><button id="go">Підключитись</button> <select id="inp"></select></div>
+<div class="row" id="st">Не підключено.</div>
+<div class="row bar"><i id="pr"></i></div>
+<div class="row" id="sum"></div>
+<div class="row">
+  <button id="copy" disabled>Копіювати JSON</button>
+  <button id="show" disabled>Показати JSON</button>
+</div>
+<textarea id="out" hidden></textarea>
+<pre id="log" class="dim"></pre>
+<script>
+(function(){
+  'use strict';
+  var $ = function(i){return document.getElementById(i)};
+  var access = null, input = null, session = null, json = '';
+  var buf = null, head = null, chunks = {}, got = 0, endCrc = null;
+
+  function log(s){ $('log').textContent = s + '\n' + $('log').textContent.slice(0, 1500); }
+
+  // ---- decoding (the same as tools/h1_session.py) ----
+  function unpack(b, from){
+    var out = [];
+    for (var i = from; i < b.length; i += 8){
+      var hi = b[i];
+      for (var k = 1; k < 8 && i + k < b.length; k++) out.push(b[i + k] | ((hi >> (k - 1)) & 1) << 7);
+    }
+    return out;
+  }
+  var crcTab = (function(){ var t = new Uint32Array(256); for (var n = 0; n < 256; n++){ var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  function crc32(a){ var c = 0xFFFFFFFF; for (var i = 0; i < a.length; i++) c = crcTab[(c ^ a[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+  function u32(a, o){ return (a[o] | a[o+1] << 8 | a[o+2] << 16 | a[o+3] << 24) >>> 0; }
+
+  function frame(f){            // f: the bytes between F0 and F7
+    if (f.length < 4 || f[0] !== 0x7D || f[1] !== 0x4F || f[2] !== 0x53) return;
+    var kind = String.fromCharCode(f[3]);
+    if (kind === 'H'){
+      var h = unpack(f, 4);
+      head = {version: h[0], image: h[1] | h[2] << 8, events: u32(h, 3), total: u32(h, 7)};
+      chunks = {}; got = 0; endCrc = null; json = '';
+      $('copy').disabled = $('show').disabled = true;
+      $('st').textContent = 'Приймаю сесію: ' + head.events + ' подій…';
+      $('sum').textContent = '';
+    } else if (kind === 'D' && head){
+      var no = f[4] | f[5] << 7;
+      if (!(no in chunks)){ var d = unpack(f, 6); chunks[no] = d; got += d.length; }
+      $('pr').style.width = Math.min(100, Math.round(100 * got / head.total)) + '%';
+    } else if (kind === 'E' && head){
+      endCrc = u32(unpack(f, 4), 0);
+      finish();
+    }
+  }
+
+  function finish(){
+    var ks = Object.keys(chunks).map(Number).sort(function(a, b){return a - b}), data = [], i;
+    for (i = 0; i < ks.length; i++){ if (ks[i] !== i) return fail('пропущено частину ' + i + ': відправ ще раз'); data = data.concat(chunks[i]); }
+    if (data.length !== head.total) return fail('отримано ' + data.length + ' з ' + head.total + ' байт: відправ ще раз');
+    if (crc32(data) !== endCrc) return fail('контрольна сума не збіглась: відправ ще раз');
+    if (String.fromCharCode(data[0], data[1], data[2], data[3]) !== 'OSES') return fail('це не сесія');
+    var n = head.image, snap = data.slice(256, 256 + n), hex = '', t = 0, ev = [], notes = 0;
+    if (u32(data, 12) !== crc32(snap)) return fail('знімок пошкоджено');
+    for (i = 0; i < snap.length; i++) hex += (snap[i] < 16 ? '0' : '') + snap[i].toString(16);
+    for (i = 0; i < head.events; i++){
+      var w = u32(data, 256 + n + 4 * i);
+      t += ((w >>> 20) & 2047) * 2;
+      if (w >>> 31){ ev.push([t, 'n', (w >>> 19) & 1, ((w >>> 15) & 15) + 1, (w >>> 8) & 127, w & 255]); notes++; }
+      else if (((w >>> 8) & 0xFFF) !== 0xFFF) ev.push([t, 'p', (w >>> 8) & 0xFFF, w & 255]);
+    }
+    session = {format: 'octacat-session', version: 2, image_size: n, duration_ms: t, snapshot: hex, events: ev};
+    json = JSON.stringify(session);
+    $('pr').style.width = '100%';
+    $('st').innerHTML = '<span class="ok">Сесію отримано, контрольна сума збіглась.</span>';
+    var m = Math.floor(t / 60000), s = Math.round((t % 60000) / 1000);
+    $('sum').textContent = ev.length + ' подій (' + notes + ' нот, ' + (ev.length - notes) + ' змін параметрів), тривалість ' + m + ' хв ' + s + ' с, знімок ' + n + ' байт. JSON: ' + Math.round(json.length / 1024) + ' КБ.';
+    $('copy').disabled = $('show').disabled = false;
+    window.__session = session;
+  }
+  function fail(why){ $('st').innerHTML = '<span class="bad">Помилка: ' + why + '</span>'; }
+
+  // ---- bytes from MIDI: frames may come whole or in pieces ----
+  function onmsg(e){
+    var d = e.data;
+    for (var i = 0; i < d.length; i++){
+      var b = d[i];
+      if (b === 0xF0) buf = [];
+      else if (b === 0xF7){ if (buf){ var f = buf; buf = null; frame(f); } }
+      else if (buf && b < 0x80) buf.push(b);
+      else if (b >= 0xF8) continue;          // real-time bytes may sit anywhere
+      else buf = null;
+    }
+  }
+
+  function list(){
+    var sel = $('inp'); sel.innerHTML = '';
+    access.inputs.forEach(function(p){ var o = document.createElement('option'); o.value = p.id; o.textContent = p.name || p.id; sel.appendChild(o); });
+    var pick = null;
+    access.inputs.forEach(function(p){ if (/octa|fm-?1|bluetooth/i.test(p.name || '') && !pick) pick = p.id; });
+    if (pick) sel.value = pick;
+  }
+  function listen(){
+    if (input) input.onmidimessage = null;
+    input = access.inputs.get($('inp').value);
+    if (!input){ $('st').textContent = 'Немає входу MIDI.'; return; }
+    input.onmidimessage = onmsg;
+    $('st').textContent = 'Слухаю «' + (input.name || input.id) + '». Натисни SEND на пристрої.';
+  }
+  $('go').onclick = function(){
+    if (!navigator.requestMIDIAccess){ $('st').innerHTML = '<span class="bad">Тут немає Web MIDI. Відкрий у додатку Web MIDI Browser.</span>'; return; }
+    navigator.requestMIDIAccess({sysex: true}).then(function(a){
+      access = a; a.onstatechange = function(){ list(); };
+      list(); listen();
+      log('SysEx дозволено, входів: ' + a.inputs.size);
+    }, function(err){ $('st').innerHTML = '<span class="bad">Доступ до MIDI/SysEx не дано: ' + err + '</span>'; });
+  };
+  $('inp').onchange = listen;
+  $('copy').onclick = function(){
+    function fallback(){ var t = $('out'); t.hidden = false; t.value = json; t.select(); try { document.execCommand('copy'); log('Скопійовано (запасний шлях).'); } catch (e) { log('Не вдалось скопіювати: виділи текст нижче й скопіюй.'); } }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(json).then(function(){ log('Скопійовано ' + Math.round(json.length / 1024) + ' КБ.'); }, fallback);
+    else fallback();
+  };
+  $('show').onclick = function(){ var t = $('out'); t.hidden = false; t.value = json; };
+  window.__feed = function(bytes){ onmsg({data: bytes}); };      // for the test: bytes as a MIDI input gives them
+})();
+</script>
+</body>
+</html>
