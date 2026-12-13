@@ -65,7 +65,7 @@
     var kind = String.fromCharCode(f[3]);
     if (kind === 'H'){
       var h = unpack(f, 4);
-      head = {version: h[0], image: h[1] | h[2] << 8, events: u32(h, 3), total: u32(h, 7)};
+      head = {version: h[0], image: h[1] | h[2] << 8, runtime: h[3] | h[4] << 8, events: u32(h, 5), total: u32(h, 9)};
       chunks = {}; got = 0; endCrc = null; json = '';
       $('copy').disabled = $('show').disabled = $('save').disabled = $('copyc').disabled = true;
       $('st').textContent = 'Приймаю сесію: ' + head.events + ' подій…';
@@ -86,16 +86,16 @@
     if (data.length !== head.total) return fail('отримано ' + data.length + ' з ' + head.total + ' байт: відправ ще раз');
     if (crc32(data) !== endCrc) return fail('контрольна сума не збіглась: відправ ще раз');
     if (String.fromCharCode(data[0], data[1], data[2], data[3]) !== 'OSES') return fail('це не сесія');
-    var n = head.image, snap = data.slice(256, 256 + n), hex = '', t = 0, ev = [], notes = 0;
+    var n = head.image, snap = data.slice(256, 256 + n + head.runtime), hex = '', t = 0, ev = [], notes = 0;
     if (u32(data, 12) !== crc32(snap)) return fail('знімок пошкоджено');
     for (i = 0; i < snap.length; i++) hex += (snap[i] < 16 ? '0' : '') + snap[i].toString(16);
     for (i = 0; i < head.events; i++){
-      var w = u32(data, 256 + n + 4 * i);
+      var w = u32(data, 8192 + 4 * i);
       t += ((w >>> 20) & 2047) * 2;
-      if (w >>> 31){ ev.push([t, 'n', (w >>> 19) & 1, ((w >>> 15) & 15) + 1, (w >>> 8) & 127, w & 255]); notes++; }
+      if (w >>> 31){ ev.push([t, 'n', (w >>> 19) & 1, (w >>> 14) & 31, (w >>> 7) & 127, w & 127]); notes++; }
       else if (((w >>> 8) & 0xFFF) !== 0xFFF) ev.push([t, 'p', (w >>> 8) & 0xFFF, w & 255]);
     }
-    session = {format: 'octacat-session', version: 2, image_size: n, duration_ms: t, snapshot: hex, events: ev};
+    session = {format: 'octacat-session', version: 3, image_size: n, runtime_size: head.runtime, duration_ms: t, snapshot: hex, events: ev};
     json = JSON.stringify(session);
     compact = 'OCTASESSION1:' + b64(data);
     fname = 'octacat-session-' + stamp() + '.octasession';
